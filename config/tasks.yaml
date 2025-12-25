@@ -1,0 +1,31 @@
+tasks:
+  syllogism:
+    name: "Syllogism"
+    type: "logical_reasoning"
+    description: "Deductive reasoning with two premises and a conclusion"
+    dataset_size: 100
+    test_split: 0.2
+    system_prompt: |
+      You are a logical reasoning expert. Read the premises carefully and determine if the conclusion follows logically.
+      Think step by step between <think></think> tags.
+      End your answer with <answer>yes</answer> or <answer>no</answer>.
+
+  propositional_logic:
+    name: "Propositional Logic"
+    type: "symbolic_reasoning"
+    description: "Symbolic reasoning with logical operators"
+    dataset_size: 100
+    test_split: 0.2
+    system_prompt: |
+      You are an expert in symbolic logic. Evaluate the given logical expressions and derive the conclusion.
+      Show your reasoning between <think></think> tags.
+      Provide the final answer between <answer></answer> tags.
+
+reward:
+  format_weight: 0.2
+  correctness_weight: 0.8
+  format_tags:
+    - "<think>"
+    - "</think>"
+    - "<answer>"
+    - "</answer>"

@@ -1,0 +1,19 @@
+model:
+  name: "hf-internal-testing/tiny-random-Llama"  # Using small model for testing, replace with SmallLM-135M
+  model_id: "hf-internal-testing/tiny-random-Llama"
+  torch_dtype: "float16"
+  device_map: "auto"
+
+quantization:
+  enabled: true
+  method: "4bit"  # Options: 4bit, 8bit
+  bnb_4bit_compute_dtype: "float16"
+  bnb_4bit_use_double_quant: true
+  bnb_4bit_quant_type: "nf4"
+
+generation:
+  max_tokens: 100
+  temperature: 0.8
+  top_p: 0.95
+  do_sample: true
+  num_return_sequences: 3
