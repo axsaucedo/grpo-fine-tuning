@@ -12,6 +12,7 @@ dependencies = [
     "pyyaml>=6.0",
     "tqdm>=4.66.0",
     "marimo[lsp]>=0.18.4",
+    "pandas>=2.3.3",
 ]
 
 [project.optional-dependencies]
@@ -19,3 +20,5 @@ reasoning = ["reasoning-gym>=0.1.0"]
 marimo = ["marimo>=0.3.0"]
 dev = ["pytest>=7.4.0"]
 
+[tool.marimo.runtime]
+pythonpath = ["."]

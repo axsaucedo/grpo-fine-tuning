@@ -91,3 +91,5 @@ _site/
 .claude
 CLAUDE.md
 AGENTS.md
+__marimo__
+*.egg-info
