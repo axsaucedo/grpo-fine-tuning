@@ -6,9 +6,7 @@ app = marimo.App()
 with app.setup:
     import pandas as pd
     import re
-    import random
     from pathlib import Path
-    import json
 
 
 @app.function
@@ -65,8 +63,6 @@ def calculate_batch_rewards(responses, ground_truths):
 @app.function
 def calculate_advantages(rewards):
     """Calculate group-relative advantages from rewards (standardized by mean/std)."""
-    if not rewards:
-        return []
     rewards = [float(r) for r in rewards]
     mean = sum(rewards) / len(rewards)
     variance = sum((r - mean) ** 2 for r in rewards) / len(rewards)
@@ -78,14 +74,13 @@ def calculate_advantages(rewards):
 
 @app.cell
 def _():
-    print("✓ Module setup: pandas, re, random, pathlib, json")
+    print("✓ Module setup: pandas, re, pathlib")
     print("✓ All functions defined as @app.function (importable)")
     return
 
 
 @app.cell
 def _():
-    # Load reasoning tasks
     df_all, df_syllogisms, df_prop_logic = load_reasoning_tasks()
     return df_prop_logic, df_syllogisms
 
@@ -109,11 +104,11 @@ def _(df_syllogisms):
     print("SYLLOGISM TASK EXAMPLE")
     print("-"*60)
 
-    _row_syll = df_syllogisms.iloc[0]
-    print(f"\nPremise 1: {_row_syll['premise1']}")
-    print(f"Premise 2: {_row_syll['premise2']}")
-    print(f"Conclusion: {_row_syll['conclusion']}")
-    print(f"Correct Answer: {_row_syll['label']}")
+    _row = df_syllogisms.iloc[0]
+    print(f"\nPremise 1: {_row['premise1']}")
+    print(f"Premise 2: {_row['premise2']}")
+    print(f"Conclusion: {_row['conclusion']}")
+    print(f"Correct Answer: {_row['label']}")
     return
 
 
@@ -123,10 +118,10 @@ def _(df_prop_logic):
     print("PROPOSITIONAL LOGIC TASK EXAMPLE")
     print("-"*60)
 
-    _row_prop = df_prop_logic.iloc[0]
-    print(f"\nSetup: {_row_prop['setup']}")
-    print(f"Problem: {_row_prop['problem']}")
-    print(f"Correct Answer: {_row_prop['answer']}")
+    _row = df_prop_logic.iloc[0]
+    print(f"\nSetup: {_row['setup']}")
+    print(f"Problem: {_row['problem']}")
+    print(f"Correct Answer: {_row['answer']}")
     return
 
 
@@ -136,15 +131,14 @@ def _(df_syllogisms):
     print("REWARD MECHANICS")
     print("="*60)
 
-    _task_reward = df_syllogisms.iloc[0]
-    _ground_truth_reward = _task_reward['label']
+    _ground_truth = df_syllogisms.iloc[0]['label']
 
     print("\n" + "-"*60)
     print("Example 1: Correct Response with Proper Format")
     print("-"*60)
 
-    _response1 = f"<think>This reasoning follows logically from the premises.</think>\n<answer>{_ground_truth_reward}</answer>"
-    _reward1 = calculate_reward(_response1, _ground_truth_reward)
+    _response1 = f"<think>This reasoning follows logically from the premises.</think>\n<answer>{_ground_truth}</answer>"
+    _reward1 = calculate_reward(_response1, _ground_truth)
 
     print(f"Response: {_response1[:70]}...")
     print(f"Reward: {_reward1:.2f}")
@@ -153,9 +147,9 @@ def _(df_syllogisms):
     print("Example 2: Incorrect Response with Proper Format")
     print("-"*60)
 
-    _wrong_answer = "no" if _ground_truth_reward == "yes" else "yes"
-    _response2 = f"<think>Wrong reasoning here.</think>\n<answer>{_wrong_answer}</answer>"
-    _reward2 = calculate_reward(_response2, _ground_truth_reward)
+    _wrong = "no" if _ground_truth == "yes" else "yes"
+    _response2 = f"<think>Wrong reasoning here.</think>\n<answer>{_wrong}</answer>"
+    _reward2 = calculate_reward(_response2, _ground_truth)
 
     print(f"Response: {_response2[:70]}...")
     print(f"Reward: {_reward2:.2f}")
@@ -164,12 +158,11 @@ def _(df_syllogisms):
     print("Example 3: Correct Answer but Missing Format Tags")
     print("-"*60)
 
-    _response3 = f"The answer is {_ground_truth_reward}"
-    _reward3 = calculate_reward(_response3, _ground_truth_reward)
+    _response3 = f"The answer is {_ground_truth}"
+    _reward3 = calculate_reward(_response3, _ground_truth)
 
     print(f"Response: {_response3}")
     print(f"Reward: {_reward3:.2f}")
-    print("(Penalized: answer cannot be extracted)")
     return
 
 
@@ -179,16 +172,15 @@ def _(df_syllogisms):
     print("ADVANTAGE CALCULATION (Group Relative)")
     print("="*60)
 
-    _task_adv = df_syllogisms.iloc[0]
-    _ground_truth_adv = _task_adv['label']
+    _ground_truth = df_syllogisms.iloc[0]['label']
 
     _responses = [
-        f"<think>Correct</think>\n<answer>{_ground_truth_adv}</answer>",
-        f"<think>Wrong</think>\n<answer>{'no' if _ground_truth_adv == 'yes' else 'yes'}</answer>",
-        f"<think>Correct</think>\n<answer>{_ground_truth_adv}</answer>",
+        f"<think>Correct</think>\n<answer>{_ground_truth}</answer>",
+        f"<think>Wrong</think>\n<answer>{'no' if _ground_truth == 'yes' else 'yes'}</answer>",
+        f"<think>Correct</think>\n<answer>{_ground_truth}</answer>",
     ]
 
-    _rewards = calculate_batch_rewards(_responses, [_ground_truth_adv] * 3)
+    _rewards = calculate_batch_rewards(_responses, [_ground_truth] * 3)
     _advantages = calculate_advantages(_rewards)
 
     print(f"\nResponses for same task: {len(_responses)}")
@@ -205,34 +197,11 @@ def _(df_prop_logic, df_syllogisms):
     print("DATA INSPECTION: TRAIN/TEST SPLIT")
     print("="*60)
 
-    syll_total = len(df_syllogisms)
-    prop_total = len(df_prop_logic)
-    syll_train = int(syll_total * 0.8)
-    prop_train = int(prop_total * 0.8)
+    _syll_total = len(df_syllogisms)
+    _prop_total = len(df_prop_logic)
 
-    print(f"\nSyllogism Dataset:")
-    print(f"  Total: {syll_total}")
-    print(f"  Train: {syll_train}")
-    print(f"  Test: {syll_total - syll_train}")
-    print(f"  Split: 80/20")
-
-    print(f"\nPropositional Logic Dataset:")
-    print(f"  Total: {prop_total}")
-    print(f"  Train: {prop_train}")
-    print(f"  Test: {prop_total - prop_train}")
-    print(f"  Split: 80/20")
-
-    print("\n" + "="*60)
-    print("SAMPLE BATCH (3 random syllogisms)")
-    print("="*60)
-
-    _batch = df_syllogisms.sample(min(3, len(df_syllogisms)))
-    for i, (_idx, _batch_row) in enumerate(_batch.iterrows(), 1):
-        print(f"\n  Example {i}:")
-        print(f"    Premise 1: {_batch_row['premise1']}")
-        print(f"    Premise 2: {_batch_row['premise2']}")
-        print(f"    Conclusion: {_batch_row['conclusion'][:50]}...")
-        print(f"    Label: {_batch_row['label']}")
+    print(f"\nSyllogism Dataset: {_syll_total} total (80/20 split)")
+    print(f"Propositional Logic Dataset: {_prop_total} total (80/20 split)")
     return
 
 
@@ -246,9 +215,9 @@ def _():
     ✓ Format: Clean DataFrames (syllogisms and propositional logic)
     ✓ Reward Mechanics: Format scoring + Correctness scoring
     ✓ Group-Relative Advantages: Normalized by mean/std
-    ✓ Data Pipeline: Simple filtering and sampling via pandas
+    ✓ Data Pipeline: Simple filtering via pandas
     ✓ Reusable Functions: @app.function (importable from other modules)
-    ✓ Setup Cell: Declares all global dependencies with app.setup
+    ✓ Setup Cell: Declares global dependencies with app.setup
 
     Ready for Phase 2: Baseline Evaluation
     """)
