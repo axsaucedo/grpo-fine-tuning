@@ -13,6 +13,9 @@ dependencies = [
     "tqdm>=4.66.0",
     "marimo[lsp]>=0.18.4",
     "pandas>=2.3.3",
+    "altair>=5.0.0",
+    "plotly>=5.0.0",
+    "matplotlib>=3.7.0",
 ]
 
 [project.optional-dependencies]

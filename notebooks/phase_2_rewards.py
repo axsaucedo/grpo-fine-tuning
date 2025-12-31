@@ -115,10 +115,10 @@ def _(train_df):
     print("-" * 60)
 
     # Get a yes/no task
-    _yes_no_sample = train_df[train_df["task_type"] == "yes_no"].iloc[0]
-    _ground_truth = _yes_no_sample["answer"]
+    _sample = train_df.iloc[0]
+    _ground_truth = _sample["answer"]
 
-    print(f"\nTask: {_yes_no_sample['prompt']}")
+    print(f"\nTask: {_sample['prompt']}")
     print(f"Ground truth: {_ground_truth}")
 
     # Correct response

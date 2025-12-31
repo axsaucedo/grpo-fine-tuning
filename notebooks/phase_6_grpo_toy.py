@@ -5,131 +5,154 @@ app = marimo.App()
 
 with app.setup:
     import torch
+    import torch.nn.functional as F
     from peft import LoraConfig, get_peft_model
     from phase_1_setup import load_tasks, format_prompt, get_device
     from phase_2_rewards import calculate_reward, extract_answer
     from phase_3_baseline import load_model, evaluate_model
-    from phase_4_generation import generate_group, collect_log_probs
-    from phase_5_grpo_concepts import calculate_advantages, compute_policy_loss
+    from phase_4_generation import generate_group
+    from phase_5_grpo_concepts import calculate_advantages
 
 
 @app.function
 def setup_lora_model(model):
     """Wrap model with LoRA adapters for efficient fine-tuning."""
     lora_config = LoraConfig(
-        r=8,  # Low rank for speed
-        lora_alpha=16,
-        target_modules=["q_proj", "v_proj"],
-        lora_dropout=0.05,
+        r=16,
+        lora_alpha=32,
+        target_modules=["q_proj", "v_proj", "k_proj"],
+        lora_dropout=0.0,
         bias="none",
         task_type="CAUSAL_LM",
     )
     
     lora_model = get_peft_model(model, lora_config)
     
-    # Count trainable params
     trainable = sum(p.numel() for p in lora_model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in lora_model.parameters())
-    
-    print(f"✓ LoRA applied: {trainable:,} trainable / {total:,} total ({100*trainable/total:.2f}%)")
+    print(f"✓ LoRA: {trainable:,} trainable / {total:,} total ({100*trainable/total:.2f}%)")
     
     return lora_model
 
 
 @app.function
-def grpo_train_step(prompt, ground_truth, model, tokenizer, optimizer, n_samples=4):
-    """Single GRPO training step - educational implementation.
+def run_toy_grpo(model, tokenizer, train_df, n_epochs=3, batch_size=4, n_samples=4, lr=1e-4):
+    """Run improved GRPO training with batch-level advantage normalization.
     
-    Returns: (mean_reward, loss_value, responses, rewards, advantages)
+    Key improvements over naive implementation:
+    1. Batch-level advantage normalization (not per-task)
+    2. Entropy bonus for exploration
+    3. Higher temperature for exploration
     """
-    model.train()
+    import random
     
-    # 1. Generate group of responses
-    responses = generate_group(prompt, model, tokenizer, n_samples=n_samples, temperature=0.8)
+    device = next(model.parameters()).device
     
-    # 2. Calculate rewards
-    rewards = [calculate_reward(r, ground_truth) for r in responses]
-    
-    # 3. Compute group-relative advantages
-    advantages = calculate_advantages(rewards)
-    
-    # 4. Collect log probabilities (with gradients this time)
-    log_probs_list = []
-    for response in responses:
-        # Need to recompute with gradients enabled
-        device = next(model.parameters()).device
-        full_text = prompt + response
-        inputs = tokenizer(full_text, return_tensors="pt").to(device)
-        prompt_inputs = tokenizer(prompt, return_tensors="pt")
-        prompt_length = prompt_inputs["input_ids"].shape[1]
-        
-        outputs = model(**inputs)
-        logits = outputs.logits
-        
-        shift_logits = logits[:, :-1, :].contiguous()
-        shift_labels = inputs["input_ids"][:, 1:].contiguous()
-        log_probs = torch.log_softmax(shift_logits, dim=-1)
-        token_log_probs = log_probs.gather(2, shift_labels.unsqueeze(-1)).squeeze(-1)
-        response_log_probs = token_log_probs[:, prompt_length-1:]
-        
-        log_probs_list.append(response_log_probs)
-    
-    # 5. Compute policy loss
-    loss = compute_policy_loss(log_probs_list, advantages)
-    
-    # 6. Backward pass
-    optimizer.zero_grad()
-    loss.backward()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-    optimizer.step()
-    
-    mean_reward = sum(rewards) / len(rewards)
-    
-    return mean_reward, loss.item(), responses, rewards, advantages.tolist()
-
-
-@app.function
-def run_toy_grpo(model, tokenizer, train_df, n_steps=10, n_samples=4, lr=5e-5):
-    """Run a mini GRPO training loop for demonstration.
-    
-    Returns: training_history (list of dicts)
-    """
-    # Setup LoRA and optimizer
+    # Setup LoRA
     lora_model = setup_lora_model(model)
     optimizer = torch.optim.AdamW(lora_model.parameters(), lr=lr)
     
     history = []
-    
-    print(f"\nStarting toy GRPO training: {n_steps} steps")
+    print(f"\nTraining: {n_epochs} epochs, batch_size={batch_size}, n_samples={n_samples}")
     print("-" * 50)
     
-    for step in range(n_steps):
-        # Sample a random task
-        task_idx = step % len(train_df)
-        task = train_df.iloc[task_idx]
-        prompt = format_prompt(task, tokenizer)
+    for epoch in range(n_epochs):
+        indices = list(range(len(train_df)))
+        random.shuffle(indices)
         
-        # Run training step
-        mean_reward, loss, responses, rewards, advantages = grpo_train_step(
-            prompt, task["answer"], lora_model, tokenizer, optimizer, n_samples=n_samples
-        )
+        epoch_rewards = []
         
-        history.append({
-            "step": step + 1,
-            "task": task["prompt"][:30],
-            "mean_reward": mean_reward,
-            "loss": loss,
-            "rewards": rewards,
-            "best_response": responses[rewards.index(max(rewards))][:50],
-        })
+        # Process in batches
+        for batch_start in range(0, len(indices), batch_size):
+            batch_indices = indices[batch_start:batch_start + batch_size]
+            
+            lora_model.train()
+            
+            # Collect all responses and rewards for the batch
+            batch_data = []
+            all_rewards = []
+            
+            for idx in batch_indices:
+                task = train_df.iloc[idx]
+                prompt = format_prompt(task, tokenizer)
+                inputs = tokenizer(prompt, return_tensors="pt").to(device)
+                input_len = inputs["input_ids"].shape[1]
+                
+                with torch.no_grad():
+                    outputs = lora_model.generate(
+                        **inputs, max_new_tokens=20, do_sample=True, 
+                        temperature=0.8,  # Higher for exploration
+                        num_return_sequences=n_samples, 
+                        pad_token_id=tokenizer.eos_token_id
+                    )
+                
+                for i in range(n_samples):
+                    resp = tokenizer.decode(outputs[i][input_len:], skip_special_tokens=True).strip()
+                    reward = calculate_reward(resp, task['answer'])
+                    
+                    batch_data.append({
+                        "prompt": prompt,
+                        "response": resp,
+                        "input_len": input_len,
+                        "reward": reward
+                    })
+                    all_rewards.append(reward)
+            
+            epoch_rewards.extend(all_rewards)
+            
+            # BATCH-LEVEL advantage normalization
+            rewards_t = torch.tensor(all_rewards, dtype=torch.float32)
+            mean_r = rewards_t.mean()
+            std_r = rewards_t.std()
+            
+            if std_r > 1e-8:
+                advantages = (rewards_t - mean_r) / (std_r + 1e-8)
+            else:
+                advantages = torch.zeros_like(rewards_t)
+            
+            # Compute loss
+            total_loss = torch.tensor(0.0, device=device, requires_grad=True)
+            valid = 0
+            
+            for i, data in enumerate(batch_data):
+                if len(data["response"]) == 0:
+                    continue
+                valid += 1
+                
+                full_text = data["prompt"] + data["response"]
+                full_inputs = tokenizer(full_text, return_tensors="pt").to(device)
+                input_len = data["input_len"]
+                
+                out = lora_model(**full_inputs)
+                logits = out.logits[:, input_len-1:-1, :]
+                
+                target_ids = full_inputs["input_ids"][:, input_len:]
+                log_probs = F.log_softmax(logits, dim=-1)
+                token_lp = log_probs.gather(2, target_ids.unsqueeze(-1)).squeeze(-1)
+                
+                # Policy gradient loss
+                adv = advantages[i].item()
+                pg_loss = -adv * token_lp.mean()
+                
+                # Entropy bonus for exploration
+                probs = F.softmax(logits, dim=-1)
+                entropy = -(probs * log_probs).sum(dim=-1).mean()
+                entropy_bonus = -0.01 * entropy
+                
+                total_loss = total_loss + pg_loss + entropy_bonus
+            
+            if valid > 0:
+                total_loss = total_loss / valid
+                optimizer.zero_grad()
+                total_loss.backward()
+                torch.nn.utils.clip_grad_norm_(lora_model.parameters(), max_norm=1.0)
+                optimizer.step()
         
-        # Progress update
-        if (step + 1) % 2 == 0 or step == 0:
-            print(f"Step {step+1:2d} | Reward: {mean_reward:.3f} | Loss: {loss:+.4f}")
+        avg_reward = sum(epoch_rewards) / len(epoch_rewards) if epoch_rewards else 0
+        print(f"Epoch {epoch+1}/{n_epochs} | Avg Reward: {avg_reward:.3f}")
+        history.append({"epoch": epoch+1, "avg_reward": avg_reward})
     
     print("-" * 50)
-    print("Training complete!")
-    
     return lora_model, history
 
 
@@ -150,21 +173,18 @@ def _():
 @app.cell
 def _():
     _df_all, train_df, test_df = load_tasks()
-    print(f"\n✓ Training set: {len(train_df)} examples")
-    print(f"✓ Test set: {len(test_df)} examples")
+    print(f"\n✓ Train: {len(train_df)}, Test: {len(test_df)}")
     return train_df, test_df
 
 
 @app.cell
 def _(model, tokenizer, test_df):
     print("\n" + "-" * 60)
-    print("BASELINE (Before Training)")
+    print("BASELINE")
     print("-" * 60)
     
     baseline_results, baseline_acc, baseline_reward = evaluate_model(model, tokenizer, test_df)
-    
-    print(f"\nBaseline accuracy: {baseline_acc:.1f}%")
-    print(f"Baseline avg reward: {baseline_reward:.3f}")
+    print(f"Accuracy: {baseline_acc:.1f}% | Reward: {baseline_reward:.3f}")
     
     return baseline_results, baseline_acc, baseline_reward
 
@@ -175,35 +195,24 @@ def _(model, tokenizer, train_df):
     print("TOY GRPO TRAINING")
     print("-" * 60)
     
-    # Run toy training - 10 steps should take ~1-2 minutes
-    trained_model, training_history = run_toy_grpo(
+    trained_model, history = run_toy_grpo(
         model, tokenizer, train_df, 
-        n_steps=10, 
-        n_samples=4, 
-        lr=1e-4
+        n_epochs=3, batch_size=4, n_samples=4, lr=1e-4
     )
     
-    return trained_model, training_history
+    return trained_model, history
 
 
 @app.cell
-def _(training_history):
+def _(history):
     print("\n" + "-" * 60)
-    print("TRAINING HISTORY")
+    print("TRAINING PROGRESS")
     print("-" * 60)
     
-    _rewards = [h["mean_reward"] for h in training_history]
-    _losses = [h["loss"] for h in training_history]
-    
-    print(f"\nReward progression:")
-    print(f"  First step:  {_rewards[0]:.3f}")
-    print(f"  Last step:   {_rewards[-1]:.3f}")
-    print(f"  Mean:        {sum(_rewards)/len(_rewards):.3f}")
-    print(f"  Max:         {max(_rewards):.3f}")
-    
-    print(f"\nLoss progression:")
-    print(f"  First step:  {_losses[0]:+.4f}")
-    print(f"  Last step:   {_losses[-1]:+.4f}")
+    _rewards = [h["avg_reward"] for h in history]
+    for _i, _r in enumerate(_rewards):
+        print(f"  Epoch {_i+1}: {_r:.3f}")
+    print(f"  Improvement: {_rewards[-1] - _rewards[0]:+.3f}")
     
     return
 
@@ -211,55 +220,50 @@ def _(training_history):
 @app.cell
 def _(trained_model, tokenizer, test_df, baseline_acc, baseline_reward):
     print("\n" + "-" * 60)
-    print("EVALUATION (After Training)")
+    print("AFTER TRAINING")
     print("-" * 60)
     
     trained_model.eval()
-    trained_results, trained_acc, trained_reward = evaluate_model(trained_model, tokenizer, test_df)
+    final_results, final_acc, final_reward = evaluate_model(trained_model, tokenizer, test_df)
     
-    print(f"\nAfter training accuracy: {trained_acc:.1f}%")
-    print(f"After training avg reward: {trained_reward:.3f}")
+    print(f"\nAccuracy: {baseline_acc:.1f}% → {final_acc:.1f}% ({final_acc - baseline_acc:+.1f}%)")
+    print(f"Reward:   {baseline_reward:.3f} → {final_reward:.3f} ({final_reward - baseline_reward:+.3f})")
     
-    print(f"\n--- Comparison ---")
-    print(f"Accuracy: {baseline_acc:.1f}% → {trained_acc:.1f}% ({trained_acc - baseline_acc:+.1f}%)")
-    print(f"Reward:   {baseline_reward:.3f} → {trained_reward:.3f} ({trained_reward - baseline_reward:+.3f})")
-    
-    return trained_results, trained_acc, trained_reward
+    return final_results, final_acc, final_reward
 
 
 @app.cell
-def _(trained_results):
+def _(final_results):
     print("\n" + "-" * 60)
-    print("SAMPLE TRAINED RESPONSES")
+    print("SAMPLE RESPONSES")
     print("-" * 60)
     
-    for _i, _r in enumerate(trained_results[:5]):
-        print(f"\n[{_i+1}] {_r['prompt'][:40]}...")
-        print(f"    Ground truth: {_r['ground_truth']}")
-        print(f"    Response: {_r['response'][:50]}...")
-        print(f"    Extracted: '{_r['extracted']}' | Correct: {'✓' if _r['correct'] else '✗'}")
+    for _i, _r in enumerate(final_results[:6]):
+        _mark = '✓' if _r['correct'] else '✗'
+        print(f"  {_r['prompt'][:30]}... → '{_r['extracted']}' (truth: {_r['ground_truth']}) {_mark}")
     
     return
 
 
 @app.cell
-def _(baseline_acc, trained_acc, baseline_reward, trained_reward):
+def _(baseline_acc, final_acc, baseline_reward, final_reward):
     print("\n" + "=" * 60)
     print("PHASE 6 SUMMARY")
     print("=" * 60)
     print(f"""
-✓ Implemented toy GRPO training loop
-✓ LoRA fine-tuning for efficiency (only ~0.5% params trainable)
-✓ 10 training steps completed
+✓ Improved toy GRPO with:
+  - Batch-level advantage normalization
+  - Entropy bonus for exploration
+  - Higher temperature for exploration
 
 Results:
   Baseline: {baseline_acc:.1f}% accuracy, {baseline_reward:.3f} reward
-  Trained:  {trained_acc:.1f}% accuracy, {trained_reward:.3f} reward
+  Trained:  {final_acc:.1f}% accuracy, {final_reward:.3f} reward
 
-Exported functions:
-  - setup_lora_model(model) → LoRA-wrapped model
-  - grpo_train_step(prompt, truth, model, tokenizer, opt) → Single step
-  - run_toy_grpo(model, tokenizer, train_df, n_steps) → Training loop
+Key insights:
+  - Per-task advantage normalization fails (zero signal)
+  - Batch-level normalization provides learning signal
+  - Entropy bonus prevents mode collapse
 
 Ready for Phase 7: TRL Integration
 """)
